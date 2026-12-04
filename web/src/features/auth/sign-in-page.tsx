@@ -374,29 +374,32 @@ export default function SignInPage() {
             </PressPlate>
           </div>
           </motion.form>
-        </motion.div>
 
-        {/* External sign-in (renders nothing when no providers are enabled).
-            Below the sheet: the providers are another way IN, the sheet is the
-            form itself. */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.32 }}
-          className="w-full"
-        >
-          <ExternalAuthButtons />
-        </motion.div>
+          {/* External sign-in (renders nothing when no providers are enabled) */}
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: 0.3 }}
+            className="mt-5 w-full"
+          >
+            <ExternalAuthButtons />
+          </motion.div>
 
-        {/* The way out, under the sheet: a quiet glass capsule, not a second
-            brand-coloured action. */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.4 }}
-          className="flex justify-center"
-        >
-          <GuestSupportLink />
+          {/* The way out, INSIDE the sheet and UNDER the provider icons (the
+              owner's call, 23.11): with the pill above the icons the sheet ended
+              on a control that was not the last thing the eye reaches, and the
+              providers — the other way INTO the cabinet — were pushed below a
+              way OUT of it. Still on the same piece of glass, still the quiet
+              capsule, still last when no provider is enabled (the external
+              block renders nothing). */}
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: 0.34 }}
+            className="mt-4 flex justify-center"
+          >
+            <GuestSupportLink />
+          </motion.div>
         </motion.div>
       </div>
     </div>

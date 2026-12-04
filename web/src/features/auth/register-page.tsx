@@ -711,15 +711,12 @@ export default function RegisterPage() {
             </PressPlate>
           </motion.form>
         )}
-        </motion.div>
 
         {/* Reader for the document behind a consent checkbox. Mounted outside the
             form so opening it never submits anything. */}
         <LegalDocumentDialog document={openDocument} onClose={() => setOpenDocument(null)} />
 
-        {/* External sign-in / registration (renders nothing when disabled).
-            Below the sheet: providers are another way in, the sheet is the
-            form itself. */}
+        {/* External sign-in / registration (renders nothing when disabled) */}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -729,12 +726,14 @@ export default function RegisterPage() {
           <ExternalAuthButtons />
         </motion.div>
 
-        {/* Sign-in link — always visible, under the sheet with the way out */}
+        {/* Sign-in link and the support way out — INSIDE the sheet (the owner's
+            call, 22.11): both were captions on the operator's background, and
+            the sheet is the one surface that stays readable over any photo. */}
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ delay: 0.2 }}
-          className="mt-6 text-center"
+          className="mt-5 border-t border-[color:var(--color-border-soft)] pt-4 text-center"
         >
           <p className="text-sm text-[color:var(--brand-muted-foreground)]">
             {t('register.hasAccount')}{' '}
@@ -742,9 +741,10 @@ export default function RegisterPage() {
               {t('register.signIn')}
             </Link>
           </p>
-          <div className="mt-4 flex justify-center">
+          <div className="mt-3 flex justify-center">
             <GuestSupportLink />
           </div>
+        </motion.div>
         </motion.div>
       </div>
     </div>
