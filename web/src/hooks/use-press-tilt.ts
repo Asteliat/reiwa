@@ -1,8 +1,8 @@
 /**
  * usePressTilt — «плитка прогибается под курсором».
  *
- * Ported one-to-one from the marketing site's card press (`smufvpn-site`,
- * `.cell` / `PRESS` in its inline script). The press itself is geometry only;
+ * Ported one-to-one from the owner's marketing landing (`.cell` / `PRESS` in
+ * its inline script). The press itself is geometry only;
  * the watermarks / holographic foil / torch live in CSS (`.press-wm`, painted
  * inside the button) and are driven by the `--press-px/--press-py/--press-foil`
  * custom properties this hook writes alongside the tilt.

@@ -866,7 +866,7 @@ body {
 }
 
 /* ─── Press (the marketing-site card dent) + entry sheet + support pill ───
-   Ported from the owner's landing (`smufvpn-site`): the plate sinks under the
+   Ported from the owner's marketing landing: the plate sinks under the
    cursor, the watermark stencil is revealed by a torch that follows it. The
    geometry lives in `hooks/use-press-tilt`; everything visual is here. */
 
