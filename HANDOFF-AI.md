@@ -50,8 +50,10 @@ Tailwind-токены и «стеклянная» тема лежат в `web/sr
 - Ветка `main`, запушена. Сборка из этой ветки — то, что сейчас работает на сервере
   владельца (бандл `web/dist/assets/index-BfQNyFgR.js`; имя бандла — единственный
   надёжный маркер, что на сервере именно эта сборка).
-- Не сделано: постоянный образ (сейчас на сервере стоит образ upstream + файлы веба,
-  скопированные в контейнер, — см. §6) и PR в upstream (§8).
+- На боевом сервере уже стоит **свой образ из этого коммита** (`reiwa:fork-92871bf`),
+  а не upstream + скопированные файлы: оба сервиса (`reiwa`, `reiwa-bot`) переключены
+  на него, см. §6.
+- Не сделано: PR в upstream (§8).
 
 Дальше по тексту «этот репозиторий» = этот срез, «upstream» = `github.com/dizzzable/reiwa`.
 
@@ -92,8 +94,12 @@ Upstream 0.9.7.65 перенёс к себе почти весь экран вх
    На `/register` над блоком «уже есть аккаунт» видна линия `border-top`.
 3. **Ряд провайдеров внутри листа:** `document.querySelector('a[href^="/api/v1/auth/ext/"]')`
    → `closest('.entry-panel') !== null` на `/sign-in` и `/register`.
-4. **Сборка на сервере — именно эта:** имя `assets/index-*.js` в контейнере совпадает
-   с локальным `web/dist`, а `require('/app/package.json').version` = `0.9.7.65`.
+4. **Сборка на сервере — из этого кода:** `require('/app/package.json').version` = `0.9.7.65`
+   и в `/app/web/assets` есть чанки с маркерами правки: `guest-support-link-*.js`
+   содержит `support-glass`, `external-auth-buttons-*.js` — `group-hover:scale`, а строки
+   `LifeBuoy` в JS нет вовсе. Имя `index-*.js` сверять с локальным **нельзя**: хеш зависит
+   от build-args (`REIWA_VERSION`/`REIWA_GIT_SHA`), у локальной сборки и у образа он разный
+   при одном и том же коде (291 845 байт у обоих).
 5. Логи контейнера после рестарта: нет `ERROR` в первые минуты (панель/тарифы живы,
    `/api/v1/ready` отвечает 200).
 
@@ -149,15 +155,29 @@ docker build -t reiwa-local:e3c4977 .
 
 ## 6. Выкладка на сервер
 
-Сейчас на сервере: образ upstream `ghcr.io/dizzzable/reiwa:latest` + файлы веба,
-скопированные в работающий контейнер:
+Правильный путь (так и сделано на боевом сервере) — **свой образ** из этого коммита:
+
+```bash
+# из корня этого репозитория
+docker build -t reiwa:fork-92871bf .
+sed -i 's#image: ghcr.io/dizzzable/reiwa:[^ ]*#image: reiwa:fork-92871bf#' docker-compose.yml  # оба сервиса
+docker compose up -d --force-recreate reiwa reiwa-bot
+```
+
+Откат: вернуть `image:` из `docker-compose.yml.bak-<timestamp>` (там пин на
+`:sha-<upstream>`), `docker compose up -d --force-recreate` — образ upstream остаётся
+на диске.
+
+Чего делать НЕ надо (осталось в истории как временный обход): копировать собранный
+веб в работающий контейнер —
 
 ```bash
 docker cp web/dist/. reiwa:/app/web/ && docker restart reiwa
 ```
 
-Это **временно**: `docker compose up -d --force-recreate` вернёт `/app/web` из образа.
-Правильный путь — свой образ:
+это живёт до первого `--force-recreate`, оставляет в `/app/web/assets` мусор от прошлых
+сборок и не переживает обновление. Прежний вариант через оверлей (оставлен ниже для
+случая, когда своих образов нет):
 
 ```bash
 # на сервере, в каталоге с исходниками этого среза
