@@ -10,6 +10,7 @@ import {
   type PublicExternalProvider,
 } from '@/lib/api-client'
 import { ProviderIcon } from './provider-icons'
+import { cn } from '@/lib/utils'
 
 /**
  * Renders the enabled external sign-in options below the login / register form.
@@ -29,7 +30,7 @@ import { ProviderIcon } from './provider-icons'
  * response, not from a hardcoded allow-list, so switching Yandex or Mail.ru on
  * in the panel adds a chip here with no code change.
  */
-export function ExternalAuthButtons() {
+export function ExternalAuthButtons({ className }: { className?: string } = {}) {
   const { t } = useTranslation()
   const { botUsername } = useBranding()
 
@@ -50,7 +51,7 @@ export function ExternalAuthButtons() {
   if (oauth.length === 0 && !telegramOidc && !telegramWidget) return null
 
   return (
-    <div className="flex w-full flex-col gap-3">
+    <div className={cn('flex w-full flex-col gap-3', className)}>
       <div className="flex items-center gap-3">
         <span className="h-px flex-1 bg-[color:var(--color-border-soft)]" />
         <span className="text-xs text-[color:var(--brand-muted-foreground)]">{t('auth.orContinueWith')}</span>

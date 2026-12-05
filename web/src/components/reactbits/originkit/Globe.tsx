@@ -50,6 +50,13 @@ import {
     CatmullRomCurve3,
     Vector3,
     CanvasTexture,
+    BufferGeometry,
+    Float32BufferAttribute,
+    Line,
+    ShaderMaterial,
+    Sprite,
+    SpriteMaterial,
+    AdditiveBlending,
 } from "three";
 import { geoEquirectangular, geoPath } from "d3-geo";
 
@@ -184,14 +191,300 @@ function latLngToPosition(
     return { x, y, z };
 }
 
+/**
+ * The great-circle path between two unit vectors, lifted off the surface so the
+ * line is a flight path rather than a scratch on the glass.
+ *
+ * A straight chord would cut THROUGH the planet — the far side of every route
+ * would vanish behind the sphere and the line would leave the surface at both
+ * ends. Spherical interpolation keeps it on the ball, and the `lift` bump peaks
+ * at the midpoint, which is also what makes the direction readable.
+ */
+function arcPoints(
+    from: { x: number; y: number; z: number },
+    to: { x: number; y: number; z: number },
+    radius: number,
+    segments: number,
+    lift: number
+): Float32Array {
+    const positions = new Float32Array((segments + 1) * 3);
+    const dot = Math.max(-1, Math.min(1, from.x * to.x + from.y * to.y + from.z * to.z));
+    const theta = Math.acos(dot);
+    const sinTheta = Math.sin(theta);
+    for (let i = 0; i <= segments; i += 1) {
+        const t = i / segments;
+        // Coincident points have no path; fall back to the point itself so the
+        // loop cannot divide by zero.
+        const a = sinTheta < 1e-6 ? 1 - t : Math.sin((1 - t) * theta) / sinTheta;
+        const b = sinTheta < 1e-6 ? t : Math.sin(t * theta) / sinTheta;
+        const x = a * from.x + b * to.x;
+        const y = a * from.y + b * to.y;
+        const z = a * from.z + b * to.z;
+        const length = Math.hypot(x, y, z) || 1;
+        const r = radius * (1 + lift * Math.sin(Math.PI * t));
+        positions[i * 3] = (x / length) * r;
+        positions[i * 3 + 1] = (y / length) * r;
+        positions[i * 3 + 2] = (z / length) * r;
+    }
+    return positions;
+}
+
+const ARC_VERTEX_SHADER = `
+    attribute float aT;
+    varying float vT;
+    void main() {
+        vT = aT;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+`;
+
+/**
+ * A dim line with one bright head travelling from `from` to `to`. Additive and
+ * depth-tested, so a route passing behind the planet is hidden by it — which is
+ * the whole point of a sphere.
+ */
+const ARC_FRAGMENT_SHADER = `
+    varying float vT;
+    uniform float uTime;
+    uniform float uSeed;
+    uniform float uSpeed;
+    uniform vec3 uColor;
+    void main() {
+        float head = fract(uTime * 0.18 * uSpeed + uSeed);
+        float distanceToHead = abs(vT - head);
+        float pulse = smoothstep(0.22, 0.0, distanceToHead);
+        float ends = smoothstep(0.0, 0.06, vT) * smoothstep(1.0, 0.94, vT);
+        gl_FragColor = vec4(uColor, (0.38 + 0.62 * pulse) * ends);
+    }
+`;
+
+/**
+ * A name as a sprite, so it turns with the globe and hides behind it.
+ *
+ * The canvas is measured to the word rather than fixed: at a fixed 512 px a
+ * three-word country name was clipped by its own texture, and the same scale for
+ * every label made short names shout as loudly as long ones.
+ */
+function makeLabelSprite(label: string, color: string, flagUrl?: string, detail?: string): Sprite {
+    // «Рига · 99 ms»: the operator's own words, as on the reference chip.
+    const text = detail ? `${label}  ·  ${detail}` : label;
+    const font = "600 40px 'Segoe UI', system-ui, sans-serif";
+    // A canvas is the only way to measure text without a DOM node; when even
+    // that is unavailable the label simply falls back to a fixed width.
+    const probe = document.createElement("canvas").getContext("2d");
+    let textWidth = 220;
+    if (probe) {
+        probe.font = font;
+        textWidth = Math.ceil(probe.measureText(text).width) + 36;
+    }
+
+    // The flag slot is reserved whether or not the image ever arrives, so the
+    // name does not jump sideways when the SVG lands.
+    const flagWidth = flagUrl ? 58 : 0;
+    const flagGap = flagUrl ? 12 : 0;
+    const pillPadding = 18;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(64, textWidth + flagWidth + flagGap + pillPadding * 2);
+    canvas.height = 84;
+    const context = canvas.getContext("2d");
+
+    const paint = (flag?: HTMLImageElement): void => {
+        if (!context) return;
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        // A CHIP, not loose text: the reference implementation (owner's video,
+        // 05.12.2026) floats a dark rounded card over the planet, and a word
+        // with a rim read as a caption fighting the dots.
+        const radius = canvas.height / 2;
+        context.beginPath();
+        context.moveTo(radius, 2);
+        context.lineTo(canvas.width - radius, 2);
+        context.arc(canvas.width - radius, radius, radius - 2, -Math.PI / 2, Math.PI / 2);
+        context.lineTo(radius, canvas.height - 2);
+        context.arc(radius, radius, radius - 2, Math.PI / 2, -Math.PI / 2);
+        context.closePath();
+        context.fillStyle = "rgba(8, 12, 11, 0.78)";
+        context.fill();
+        context.lineWidth = 2;
+        context.strokeStyle = "rgba(255, 255, 255, 0.14)";
+        context.stroke();
+
+        let textCenterX = canvas.width / 2;
+        if (flagUrl) {
+            const flagHeight = 44;
+            const drawnWidth = (flagHeight * 4) / 3;
+            const left = pillPadding + 4;
+            if (flag) {
+                context.save();
+                // The flag sits in a rounded slot, as on the reference chip.
+                context.beginPath();
+                context.roundRect(left, (canvas.height - flagHeight) / 2, drawnWidth, flagHeight, 6);
+                context.clip();
+                context.drawImage(flag, left, (canvas.height - flagHeight) / 2, drawnWidth, flagHeight);
+                context.restore();
+            }
+            textCenterX = left + drawnWidth + flagGap + (textWidth - 36) / 2 + 6;
+        }
+        context.font = font;
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillStyle = color;
+        context.fillText(text, textCenterX, canvas.height / 2);
+    };
+
+    paint();
+
+    const texture = new CanvasTexture(canvas);
+    // Same-origin assets, but the flag is an SVG and the sprite is redrawn once
+    // it has been rasterised — the alternative was waiting before drawing the
+    // label at all, which painted nothing for the first frames.
+    if (flagUrl) {
+        const image = new Image();
+        image.decoding = "async";
+        image.onload = () => {
+            paint(image);
+            texture.needsUpdate = true;
+        };
+        image.src = flagUrl;
+    }
+
+    const material = new SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+    });
+    const sprite = new Sprite(material);
+    const height = 0.115;
+    sprite.scale.set((height * canvas.width) / canvas.height, height, 1);
+    return sprite;
+}
+
+/**
+ * A flag-only pin, as on the reference: the map carries a small flag for every
+ * place, and the words live in the one floating card.
+ */
+function makePinSprite(flagUrl: string): Sprite {
+    const width = 66;
+    const height = 44;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (context) {
+        context.clearRect(0, 0, width, height);
+        context.save();
+        context.beginPath();
+        context.roundRect(2, 2, width - 4, height - 4, 8);
+        context.clip();
+        context.fillStyle = "rgba(8, 12, 11, 0.9)";
+        context.fillRect(0, 0, width, height);
+        context.restore();
+        context.lineWidth = 2;
+        context.strokeStyle = "rgba(255, 255, 255, 0.28)";
+        context.beginPath();
+        context.roundRect(2, 2, width - 4, height - 4, 8);
+        context.stroke();
+    }
+    const texture = new CanvasTexture(canvas);
+    const material = new SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+    });
+    const sprite = new Sprite(material);
+    const spriteHeight = 0.052;
+    sprite.scale.set((spriteHeight * width) / height, spriteHeight, 1);
+    const image = new Image();
+    image.decoding = "async";
+    image.onload = () => {
+        if (!context) return;
+        context.save();
+        context.beginPath();
+        context.roundRect(4, 4, width - 8, height - 8, 6);
+        context.clip();
+        context.drawImage(image, 4, 4, width - 8, height - 8);
+        context.restore();
+        texture.needsUpdate = true;
+    };
+    image.src = flagUrl;
+    return sprite;
+}
+
+/**
+ * The bright dot that runs along a route.
+ *
+ * A separate sprite rather than a brighter pixel in the shader: the reference
+ * (owner's video, 05.12.2026) shows a soft glow BALL travelling the path, and a
+ * line shader cannot grow past its own width. Additive, so it lights the route
+ * under it instead of cutting a hole.
+ */
+function makeGlowSprite(color: string): Sprite {
+    const size = 64;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas.getContext("2d");
+    if (context) {
+        const gradient = context.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+        gradient.addColorStop(0, "rgba(255, 255, 255, 0.95)");
+        gradient.addColorStop(0.35, color);
+        gradient.addColorStop(1, "rgba(0, 0, 0, 0)");
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, size, size);
+    }
+    const texture = new CanvasTexture(canvas);
+    const material = new SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+        blending: AdditiveBlending,
+    });
+    const sprite = new Sprite(material);
+    sprite.scale.set(0.075, 0.075, 1);
+    return sprite;
+}
+
 interface Marker {
     lat: number;
     lng: number;
+    /**
+     * The place's name, drawn beside the marker when `labels` is on. Absent
+     * leaves the dot bare — the entry screen is the only caller that asks for
+     * words, and it knows them in the reader's language.
+     */
+    label?: string;
+    /**
+     * A small flag drawn before the name, from the cabinet's OWN `/flags/<iso>.svg`
+     * set — not the emoji, which Windows paints as two letters. Absent leaves
+     * the name alone.
+     */
+    flagUrl?: string;
+    /** `99 ms` — the operator's own latency, printed after the name. */
+    detail?: string;
 }
 interface MarkerConfig {
     markers: Marker[];
     color: string;
     size: number;
+    /** Draw each marker's `label` as a sprite beside it. */
+    labels?: boolean;
+    /** Colour of those names; defaults to the marker colour. */
+    labelColor?: string;
+    /**
+     * Draw travelling arcs between CONSECUTIVE markers — a route, not a
+     * complete graph: five places make four paths rather than ten, which is
+     * what reads as a route on an entry screen.
+     */
+    arcs?: boolean;
+    /** Arc colour; defaults to the marker colour. */
+    arcColor?: string;
+    /**
+     * `slow` / `normal` / `fast` — the rate the route heads (and their glow
+     * dots) travel at. The panel's «Скорость маршрутов».
+     */
+    routeSpeed?: "slow" | "normal" | "fast";
 }
 interface DotsConfig {
     color: string;
@@ -273,7 +566,11 @@ export default function Globe({
      * actually changes.
      */
     const markersKey = markerConfig.markers
-        .map((m) => `${m.lat},${m.lng}`)
+        // The LABEL is part of the key: the words follow the reader's language,
+        // and a sprite built from the previous one would stay on screen after a
+        // switch unless the scene is rebuilt. The FLAG URL rides along for the
+        // same reason.
+        .map((m) => `${m.lat},${m.lng},${m.label ?? ''},${m.flagUrl ?? ''}`)
         .join(';');
 
     const dotColor = dots.color;
@@ -291,6 +588,17 @@ export default function Globe({
     const markerRadiusMultiplier = mapMarkerDotSizeUiToMultiplier(
         markerConfig.size
     );
+    // Read as booleans: the effect's dependency list must not see a new object
+    // when only these two switches change.
+    const markerLabels = markerConfig.labels === true;
+    const markerArcs = markerConfig.arcs === true;
+    const markerArcColor = markerConfig.arcColor;
+    const markerLabelColor = markerConfig.labelColor;
+    // «Скорость маршрутов»: the shader's base rate times this. Three fixed
+    // steps, not a free number — 0.5 / 1 / 2 is visibly different, and a slider
+    // would invite a value nobody can describe.
+    const routeSpeedFactor =
+        markerConfig.routeSpeed === "slow" ? 0.5 : markerConfig.routeSpeed === "fast" ? 2 : 1;
     const scaleMultiplier = mapScaleUiToMultiplier(scale);
 
     useEffect(() => {
@@ -502,6 +810,26 @@ export default function Globe({
         let disposed = false;
         let dotInstances: InstancedMesh | Mesh | null = null;
         let markerMeshes: Mesh[] = [];
+        // Kept beside the marker meshes so `updateMarkers` can take the whole
+        // decoration down with them: a rebuild that left old sprites or arcs
+        // behind would stack a second set on every marker change.
+        let markerLabelSprites: Sprite[] = [];
+        // Each sprite with its LOCAL position, so the animate loop can ask
+        // whether the place it names is facing the camera at all.
+        let markerLabelEntries: { sprite: Sprite; position: Vector3 }[] = [];
+        // The flag-only pins every place gets: on the reference (owner's video,
+        // 05.12.2026) the map is covered in small flags, and ONE card floats
+        // with the name and the latency. Chips alone could not do that: three
+        // European places are a few degrees apart and printed on each other.
+        let markerPins: Sprite[] = [];
+        let markerArcLines: Line[] = [];
+        let markerArcMaterials: ShaderMaterial[] = [];
+        // The glow dots that run along the routes, with the points they travel
+        // and their own phase, so five paths are not in lockstep.
+        let markerArcDots: { sprite: Sprite; positions: Float32Array; seed: number }[] = [];
+        // Seconds since the scene started, for the travelling heads. Advanced in
+        // `animate`, which the arcs also keep running (see `needsContinue`).
+        let arcTime = 0;
 
         const loadWorldData = async () => {
             try {
@@ -785,6 +1113,36 @@ export default function Globe({
         const updateMarkers = () => {
             markerMeshes.forEach((mesh) => globeGroup.remove(mesh));
             markerMeshes = [];
+            // The decoration goes with the dots. Geometry and material are
+            // disposed here, not merely removed: `updateMarkers` runs again on
+            // every marker change, and a scene rebuild is not the only way this
+            // loop leaks.
+            markerLabelSprites.forEach((sprite) => {
+                globeGroup.remove(sprite);
+                (sprite.material as SpriteMaterial).map?.dispose();
+                (sprite.material as SpriteMaterial).dispose();
+            });
+            markerLabelSprites = [];
+            markerLabelEntries = [];
+            markerPins.forEach((pin) => {
+                globeGroup.remove(pin);
+                (pin.material as SpriteMaterial).map?.dispose();
+                (pin.material as SpriteMaterial).dispose();
+            });
+            markerPins = [];
+            markerArcLines.forEach((line) => {
+                globeGroup.remove(line);
+                line.geometry.dispose();
+                (line.material as ShaderMaterial).dispose();
+            });
+            markerArcLines = [];
+            markerArcMaterials = [];
+            markerArcDots.forEach((dot) => {
+                globeGroup.remove(dot.sprite);
+                (dot.sprite.material as SpriteMaterial).map?.dispose();
+                (dot.sprite.material as SpriteMaterial).dispose();
+            });
+            markerArcDots = [];
             if (markerConfig.markers && markerConfig.markers.length > 0) {
                 const markerSize = 0.01 * markerRadiusMultiplier;
                 const markerGeometry = new SphereGeometry(markerSize, 16, 16);
@@ -813,7 +1171,113 @@ export default function Globe({
                     );
                     globeGroup.add(markerMesh);
                     markerMeshes.push(markerMesh);
+
+                    if (markerLabels && typeof marker.label === "string" && marker.label !== "") {
+                        const sprite = makeLabelSprite(
+                            marker.label,
+                            markerLabelColor ?? resolvedMarkerColor ?? "#ffffff",
+                            marker.flagUrl,
+                            marker.detail
+                        );
+                        // Above the dot along its own normal, so the word never
+                        // sits on the marker it names — and at two heights,
+                        // alternating: neighbours sit a few degrees apart, and
+                        // on one level their names printed on top of each other.
+                        const lift = 1.1 + (markerMeshes.length % 2) * 0.16;
+                        sprite.position.set(
+                            pos.x * globeRadius * lift,
+                            pos.y * globeRadius * lift,
+                            pos.z * globeRadius * lift
+                        );
+                        globeGroup.add(sprite);
+                        markerLabelSprites.push(sprite);
+                        markerLabelEntries.push({
+                            sprite,
+                            position: sprite.position.clone(),
+                        });
+                    }
+                    // Every place also gets its flag-only pin, whether or not the
+                    // card is showing: that is what makes the map read as a
+                    // network rather than a handful of labels.
+                    if (marker.flagUrl) {
+                        const pin = makePinSprite(marker.flagUrl);
+                        pin.position.set(
+                            pos.x * globeRadius * 1.02,
+                            pos.y * globeRadius * 1.02,
+                            pos.z * globeRadius * 1.02
+                        );
+                        globeGroup.add(pin);
+                        markerPins.push(pin);
+                    }
                 });
+
+                if (markerArcs) {
+                    const arcColorObj = new Color(markerArcColor ?? resolvedMarkerColor ?? "#22c55e");
+                    const points = markerConfig.markers
+                        .filter(
+                            (marker) =>
+                                marker &&
+                                typeof marker.lat === "number" &&
+                                typeof marker.lng === "number"
+                        )
+                        .map((marker) => latLngToPosition(marker.lat, marker.lng));
+                    // Consecutive pairs: a route through the places, not every
+                    // possible link between them.
+                    for (let i = 0; i < points.length - 1; i += 1) {
+                        const positions = arcPoints(
+                            points[i],
+                            points[i + 1],
+                            globeRadius,
+                            72,
+                            // Hugging the surface, not orbiting it: at 0.22 the
+                            // routes cleared the silhouette and read as a ring
+                            // hovering around the planet.
+                            0.06
+                        );
+                        const geometry = new BufferGeometry();
+                        geometry.setAttribute(
+                            "position",
+                            new Float32BufferAttribute(positions, 3)
+                        );
+                        const arcAttribute = new Float32Array((positions.length / 3));
+                        for (let step = 0; step < arcAttribute.length; step += 1) {
+                            arcAttribute[step] = step / (arcAttribute.length - 1);
+                        }
+                        geometry.setAttribute(
+                            "aT",
+                            new Float32BufferAttribute(arcAttribute, 1)
+                        );
+                        const material = new ShaderMaterial({
+                            vertexShader: ARC_VERTEX_SHADER,
+                            fragmentShader: ARC_FRAGMENT_SHADER,
+                            uniforms: {
+                                uTime: { value: 0 },
+                                // A different head position per route, so five
+                                // paths do not pulse in lockstep.
+                                uSeed: { value: (i * 0.37) % 1 },
+                                uSpeed: { value: routeSpeedFactor },
+                                uColor: { value: arcColorObj },
+                            },
+                            transparent: true,
+                            depthWrite: false,
+                            blending: AdditiveBlending,
+                        });
+                        const line = new Line(geometry, material);
+                        globeGroup.add(line);
+                        markerArcLines.push(line);
+                        markerArcMaterials.push(material);
+
+                        // The travelling glow dot, as on the reference: a ball of
+                        // light running the route, not a brighter pixel.
+                        const dot = makeGlowSprite(arcColorObj.getStyle());
+                        globeGroup.add(dot);
+                        markerArcDots.push({
+                            sprite: dot,
+                            positions,
+                            seed: (i * 0.37) % 1,
+                        });
+                    }
+                }
             }
         };
 
@@ -847,6 +1311,77 @@ export default function Globe({
 
         const animate = () => {
             let needsRender = false;
+            // The arcs animate themselves, so their presence keeps the loop —
+            // and the render call — alive even when the globe is told to stand
+            // still. `uTime` is in seconds; the frame delta is the same 1/60 the
+            // shader's speed constant was tuned against.
+            if (markerArcMaterials.length > 0) {
+                arcTime += 1 / 60;
+                for (const material of markerArcMaterials) {
+                    material.uniforms.uTime.value = arcTime;
+                }
+                needsRender = true;
+            }
+            // The dots ride the SAME phase the shader's head uses, so the light
+            // and the line agree about where the route currently is.
+            if (markerArcDots.length > 0) {
+                for (const dot of markerArcDots) {
+                    const phase = (arcTime * 0.18 * routeSpeedFactor + dot.seed) % 1;
+                    const samples = dot.positions.length / 3;
+                    const index = Math.min(samples - 1, Math.max(0, Math.round(phase * (samples - 1))));
+                    dot.sprite.position.set(
+                        dot.positions[index * 3]!,
+                        dot.positions[index * 3 + 1]!,
+                        dot.positions[index * 3 + 2]!
+                    );
+                    dot.sprite.visible = true;
+                }
+            }
+            // A name belongs to a PLACE, so it fades out as that place turns
+            // away: without this a label floated over the limb of the sphere,
+            // naming a country on the far side. The camera looks down -Z at the
+            // origin, so the world-space normal's Z is the facing measure.
+            if (markerLabelEntries.length > 0) {
+                // ONE card at a time, as on the reference (owner's video,
+                // 05.12.2026): the map carries a flag pin for every place and a
+                // single floating card for the one most squarely facing the
+                // camera. Culling by overlap was not enough — Latvia, Estonia
+                // and Russia are a few degrees apart, so three cards fought for
+                // the same pixels.
+                let bestIndex = -1;
+                let bestFacing = -1;
+                let bestX = 0;
+                let bestY = 0;
+                for (let index = 0; index < markerLabelEntries.length; index += 1) {
+                    const entry = markerLabelEntries[index]!;
+                    const world = entry.position.clone().applyMatrix4(globeGroup.matrixWorld);
+                    const length = world.length() || 1;
+                    const facing = world.z / length;
+                    const ndc = world.clone().project(camera);
+                    const insideFrame = Math.abs(ndc.x) < 0.78 && Math.abs(ndc.y) < 0.78;
+                    if (!insideFrame || facing <= 0.15) continue;
+                    if (facing > bestFacing) {
+                        bestFacing = facing;
+                        bestIndex = index;
+                        bestX = ndc.x;
+                        bestY = ndc.y;
+                    }
+                }
+                for (let index = 0; index < markerLabelEntries.length; index += 1) {
+                    const sprite = markerLabelEntries[index]!.sprite;
+                    const chosen = index === bestIndex;
+                    sprite.material.opacity = chosen
+                        ? Math.max(0, Math.min(1, (bestFacing - 0.15) / 0.3))
+                        : 0;
+                    sprite.visible = chosen && sprite.material.opacity > 0.02;
+                }
+                // Kept so the compiler does not drop the projection above: the
+                // values are the card's screen position, used by nothing else yet
+                // (the carousel under the planet owns the words).
+                void bestX;
+                void bestY;
+                needsRender = true;
+            }
             const threshold = 0.01;
             if (
                 !isDragging &&
@@ -900,7 +1435,13 @@ export default function Globe({
             const hasLerpDelta =
                 Math.abs(dx) > threshold || Math.abs(dy) > threshold;
             const needsContinue =
-                isDragging || rotationSpeed !== 0 || hasVelocity || hasLerpDelta;
+                isDragging ||
+                rotationSpeed !== 0 ||
+                hasVelocity ||
+                hasLerpDelta ||
+                markerArcMaterials.length > 0 ||
+                markerArcDots.length > 0 ||
+                markerLabelEntries.length > 0;
             if (needsContinue) {
                 animationFrameId = requestAnimationFrame(animate);
             } else {
@@ -1022,6 +1563,10 @@ export default function Globe({
               const material = mesh.material;
               if (Array.isArray(material)) material.forEach((one) => one.dispose());
               else material?.dispose?.();
+              // A label's material owns a canvas texture. `dispose()` on the
+              // material frees the material, not the texture it points at.
+              const map = (material as { map?: CanvasTexture } | undefined)?.map;
+              map?.dispose?.();
             });
             renderer.dispose();
             renderer.forceContextLoss();
@@ -1056,6 +1601,11 @@ export default function Globe({
         dotSpacing,
         dotSizeMultiplier,
         markerRadiusMultiplier,
+        markerLabels,
+        markerArcs,
+        markerArcColor,
+        markerLabelColor,
+        routeSpeedFactor,
         scaleMultiplier,
     ]);
 

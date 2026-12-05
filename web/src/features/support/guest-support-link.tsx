@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { getGuestSupportConfig } from '@/lib/api-client'
+import { cn } from '@/lib/utils'
 
 /**
  * Discreet entry point to the anonymous (guest) support chat, shown on the
@@ -23,8 +24,12 @@ import { getGuestSupportConfig } from '@/lib/api-client'
  * is optional, so it keeps the muted caption colour it always had; only its
  * surface became glass. The lifebuoy glyph and the «Нужна помощь?» lead-in are
  * gone: the caption alone says what the control does (`guestSupport.entry`).
+ *
+ * `className` lands on the capsule ITSELF, not on a wrapper: a screen that puts
+ * it on the entry sheet can space and centre it without leaving an empty gap on
+ * the screens where the operator has the chat switched off (this renders `null`).
  */
-export function GuestSupportLink() {
+export function GuestSupportLink({ className }: { className?: string } = {}) {
   const { t } = useTranslation()
   const { data } = useQuery({
     queryKey: ['guest-support-config'],
@@ -35,7 +40,7 @@ export function GuestSupportLink() {
   if (!data?.enabled) return null
 
   return (
-    <Link to="/support/guest" className="support-glass">
+    <Link to="/support/guest" className={cn('support-glass', className)}>
       {t('guestSupport.entry')}
     </Link>
   )
