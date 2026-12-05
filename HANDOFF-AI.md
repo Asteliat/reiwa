@@ -190,6 +190,8 @@ nohup docker build -t reiwa:fork-444c209 . > /opt/reiwa/build/build-444c209.log 
 ```bash
 cd /opt/reiwa
 cp docker-compose.yml docker-compose.yml.bak-$(date +%Y%m%d-%H%M%S)
+cp .env .env.bak-$(date +%Y%m%d-%H%M%S)   # пересоздание перечитывает .env с диска
+grep -nE '^[A-Za-z_][A-Za-z0-9_]*=[ ]*$' .env   # пустой ключ = сервис не поднимется
 sed -i 's#image: reiwa:fork-<old>#image: reiwa:fork-444c209#g' docker-compose.yml
 nohup docker compose up -d --force-recreate reiwa reiwa-bot > /tmp/reiwa-up.log 2>&1 < /dev/null &
 ```
@@ -267,6 +269,17 @@ docker logs --tail 100 reiwa | grep -i error
     и разбор локально.
 11. **Панель живёт в `/opt/rezeis`**, а не в `/opt/reiwa`: в `/opt/reiwa/docker-compose.yml`
     только `reiwa`, `reiwa-bot`, `reiwa-redis` (+ `telegram-bot-api`).
+12. **`--force-recreate` перечитывает `.env` с диска, а не берёт env из старых
+    контейнеров.** 2026-12-05 16:54 в `/opt/reiwa/.env` оказались пустыми
+    `BOT_TOKEN` и `BOT_SUPPORT_USERNAME` (кто перезаписал файл — не установлено:
+    mtime 16:54, ключи остались, значения стёрлись). Старые контейнеры работали
+    с прежним env, а после `--force-recreate` упали оба: API — `Invalid Reiwa
+    environment configuration: BOT_TOKEN`, бот — `startup failed: BOT_TOKEN is
+    required in production`. Токен восстановлен из
+    `.env.before-rezeis-token-20261005-163028`, проверен `getMe` (200) и вписан
+    обратно; бэкап файла — `.env.bak-20261205-165713`. Перед пересозданием:
+    `cp .env .env.bak-$(date +%Y%m%d-%H%M%S)` и
+    `grep -nE '^[A-Za-z_][A-Za-z0-9_]*=[ ]*$' .env`.
 
 ---
 
